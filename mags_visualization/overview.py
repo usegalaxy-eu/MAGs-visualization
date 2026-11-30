@@ -90,6 +90,7 @@ class OverviewOptions:
     max_contamination_axis: float = 8.0
     # taxonomy panel
     flow_ranks: tuple[str, str] = ("phylum", "genus")
+    flow_drop_unclassified: bool = False  # leave out MAGs unclassified at the first flow rank
     # function panel
     top_n: int = 30
     top_modules: int = 35
@@ -384,12 +385,18 @@ class _Abundance:
             return 0.0
         return 0.3 + 0.9 * o.fs_small * PT_CM + text_w_cm(names, o.fs_small, bold=True)
 
+    def _bars_w(self):
+        """Width (cm) of the MAGs-per-taxon column: bars plus room for the largest count."""
+        o = self.opt
+        self._count_w = text_w_cm([f" {self.mags_per_taxon.max()}"], o.fs_small * 0.9)
+        return max(1.4, 0.9 + self._count_w)
+
     def size_cm(self):
         o = self.opt
         cell = o.text_h_cm(o.fs_small) * 0.92
         n_s, n_t = self.heat.shape[1], self.heat.shape[0]
         label_w = text_w_cm(self.heat.index, o.fs_small)
-        width = label_w + n_s * cell + 0.2 + 1.4 + self._legend_w()
+        width = label_w + n_s * cell + 0.2 + self._bars_w() + self._legend_w()
         height = 1.1 + len(self.meta_rows) * cell * 0.85 + n_t * cell
         return width, height
 
@@ -399,13 +406,17 @@ class _Abundance:
         n_m = len(self.meta_rows)
         cell = o.text_h_cm(o.fs_small) * 0.92
         leg_w = self._legend_w()  # empty third column reserves the space of the metadata legend
+        bars_w = self._bars_w()
+        # columns in cm: the legend and the bar column keep their full width, the heatmap takes the rest
+        heat_w = max(_spec_width_cm(fig, spec) - bars_w - leg_w - 0.25, n_s * 0.15)
         g = spec.subgridspec(3, 3, height_ratios=[1.1 / cell, max(n_m, 0.001) * 0.85, n_t],
-                             width_ratios=[n_s * cell, 1.4, max(leg_w, 0.001)], hspace=0.05, wspace=0.03)
+                             width_ratios=[heat_w, bars_w, max(leg_w, 0.001)], hspace=0.05, wspace=0.03)
         ax_top = fig.add_subplot(g[0, 0])
         ax_meta = fig.add_subplot(g[1, 0], sharex=ax_top)
         ax_h = fig.add_subplot(g[2, 0], sharex=ax_top)
         ax_r = fig.add_subplot(g[2, 1], sharey=ax_h)
-        self._cbar_slot = g[1, 1] if n_m else g[0, 1]
+        # colour bar in the free top-right corner (above the legend), clear of the bars and metadata
+        self._cbar_slot = g[0, 2] if leg_w > 0 else g[0, 1]
         self.axes = [ax_top, ax_meta, ax_h, ax_r]
 
         cmap = LinearSegmentedColormap.from_list("abund", ["#FFFFFF", "#FCBBA1", "#EF3B2C", "#67000D"])
@@ -483,7 +494,8 @@ class _Abundance:
                   color=[self.colors.get(t, OTHER_COLOR) for t in self.heat.index])
         for y, v in zip(np.arange(n_t) + 0.5, self.mags_per_taxon.values):
             ax_r.text(v, y, f" {v}", va="center", fontsize=o.fs_small * 0.9)
-        ax_r.set_xlim(0, self.mags_per_taxon.max() * 1.35)
+        bar_frac = max(0.3, (bars_w - self._count_w - 0.15) / bars_w)  # leave room for the count labels
+        ax_r.set_xlim(0, self.mags_per_taxon.max() / bar_frac)
         ax_r.set_xlabel("MAGs", labelpad=2)
         ax_r.xaxis.set_major_locator(plt.MaxNLocator(2, integer=True))
         ax_r.tick_params(axis="y", left=False, labelleft=False)
@@ -497,7 +509,8 @@ class _Abundance:
         o = self.opt
         slot = self._cbar_slot.get_position(fig)
         h = o.text_h_cm() * 0.3 * CM / fig.get_figheight()
-        cax = fig.add_axes([slot.x0 + slot.width * 0.08, slot.y0 + slot.height * 0.35, slot.width * 0.9, h])
+        w = min(slot.width * 0.9, 3.0 * CM / fig.get_figwidth())
+        cax = fig.add_axes([slot.x0 + slot.width * 0.05, slot.y0 + slot.height * 0.3, w, h])
         cmap, norm = self._cbar
         cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal",
                           ticks=[0, 10, 100])
@@ -523,7 +536,7 @@ class _Quality:
     def draw(self, fig, spec):
         o = self.opt
         q, cat = self.q, self.cat
-        g = spec.subgridspec(2, 2, width_ratios=[4.2, 1.1], height_ratios=[1.1, 4.2], wspace=0.06, hspace=0.06)
+        g = spec.subgridspec(2, 2, width_ratios=[4.2, 0.8], height_ratios=[1.1, 4.2], wspace=0.06, hspace=0.06)
         ax = fig.add_subplot(g[1, 0])
         ax_hx = fig.add_subplot(g[0, 0], sharex=ax)
         ax_hy = fig.add_subplot(g[1, 1], sharey=ax)
@@ -602,6 +615,11 @@ class _Taxonomy:
         self.opt = opt
         a, b = (RANKS.index(r) for r in opt.flow_ranks)
         self.ranks = RANKS[a:b + 1]
+        self.n_hidden = 0
+        if opt.flow_drop_unclassified:
+            unclassified = tax[self.ranks[0]].fillna("Unclassified") == "Unclassified"
+            self.n_hidden = int(unclassified.sum())
+            tax = tax[~unclassified]
         self.columns, self.values, self.children = taxonomy_flow(tax, self.ranks)
         self.colors = colors
         self.color_level = RANKS.index(opt.color_rank) - a  # index into node tuple, may be < 0
@@ -616,13 +634,14 @@ class _Taxonomy:
         # every label needs one text line: many taxa make the panel taller than the bands
         self.label_gap = o.text_h_cm(o.fs_small) * 0.95
         self.H = max(max(self.col_h), max(len(col) for col in self.columns) * self.label_gap)
+        self.note_h = o.text_h_cm(o.fs_small) * 1.5 if self.n_hidden else 0.0
         if self.H > 12:
             print(f"[INFO] The taxonomy panel is {self.H:.0f} cm tall ({max(len(c) for c in self.columns)} taxa "
                   f"at {opt.flow_ranks[1]}); use e.g. --flow_ranks {opt.flow_ranks[0]} "
                   f"{RANKS[max(RANKS.index(opt.flow_ranks[1]) - 1, a)]} for a smaller figure.")
 
     def size_cm(self):
-        return self.opt.width_cm, self.H + self.opt.text_h_cm() * 1.6
+        return self.opt.width_cm, self.H + self.opt.text_h_cm() * 1.6 + self.note_h
 
     def _label(self, node, k):
         name = node[-1]
@@ -705,8 +724,11 @@ class _Taxonomy:
         for k, rank in enumerate(self.ranks):
             ax.text(xs[k] + node_w / 2, -o.text_h_cm() * 0.5, rank.capitalize(), ha="center", va="bottom",
                     fontsize=o.fs, fontweight="bold")
+        if self.n_hidden:
+            ax.text(0, H + self.note_h, f"Not shown: {self.n_hidden} MAGs unclassified at {self.ranks[0]} level",
+                    ha="left", va="bottom", fontsize=o.fs_small, color="#555555")
         ax.set_xlim(0, width)  # axis units are cm
-        ax.set_ylim(H + 0.05, -o.text_h_cm() * 1.6)
+        ax.set_ylim(H + 0.05 + self.note_h, -o.text_h_cm() * 1.6)
         ax.axis("off")
         return ax
 
@@ -975,8 +997,9 @@ def _build(objs, rows, heights, gaps, margins, opt, sides):
         axes = []
         if len(row) == 2:
             wa, _ = objs[row[0]].size_cm()
-            wb = inner_w - wa - 1.3
-            sub = spec.subgridspec(1, 3, width_ratios=[wa, 1.3, max(wb, 4.0)], wspace=0.0)
+            gap = 0.8
+            wb = inner_w - wa - gap
+            sub = spec.subgridspec(1, 3, width_ratios=[wa, gap, max(wb, 4.0)], wspace=0.0)
             specs = [sub[0], sub[2]]
         else:
             specs = [spec]

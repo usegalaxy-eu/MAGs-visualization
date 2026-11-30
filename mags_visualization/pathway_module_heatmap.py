@@ -266,10 +266,17 @@ def pathway_module_heatmap(pathway_df: pd.DataFrame, output_path: str, top_modul
 
     y_bar = -0.95
     bar_height = 0.22
-    label_levels = [-1.55, -2.25, -2.95, -3.65]
+    level_step = 0.75  # rows between label levels
     line_bottom_pad = 0.01
 
-    # Colored bars and class labels above heatmap
+    # Each class label goes on the lowest level where it neither overlaps a label
+    # on that level nor crosses another label's connector line (a label lower
+    # down must not cover the centre of a block whose label sits higher up).
+    # Widths are measured in data units.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    inv = ax.transData.inverted()
+    placed: list[tuple[float, float, int, float]] = []  # (x0, x1, level, centre)
     for i, (cls, start, end) in enumerate(class_blocks):
         center = (start + end) / 2.0
         width = (end - start) + 1
@@ -287,7 +294,32 @@ def pathway_module_heatmap(pathway_df: pd.DataFrame, output_path: str, top_modul
         )
         ax.add_patch(rect)
 
-        y_text = label_levels[i % len(label_levels)]
+        label = ax.text(center, 0, cls, ha="center", va="bottom", fontsize=9, color=color,
+                        clip_on=False, zorder=6,
+                        bbox=dict(facecolor="white", edgecolor="none", pad=0.6))
+        bbox = label.get_window_extent(renderer)
+        (x0, _), (x1, _) = inv.transform([(bbox.x0, bbox.y0), (bbox.x1, bbox.y1)])
+        pad = 0.3
+
+        def fits(level, strict, x0=x0, x1=x1, center=center):
+            for p0, p1, plevel, pcenter in placed:
+                if plevel == level and p0 - pad < x1 and x0 < p1 + pad:
+                    return False
+                if strict and plevel < level and p0 - pad <= center <= p1 + pad:
+                    return False
+                if strict and plevel > level and x0 - pad <= pcenter <= x1 + pad:
+                    return False
+            return True
+
+        # Dense narrow blocks can make the line rule unsatisfiable; then only
+        # avoid overlaps (the label's white box hides a line passing behind it).
+        max_levels = 4
+        level = next((k for k in range(max_levels) if fits(k, True)), None)
+        if level is None:
+            level = next(k for k in range(len(class_blocks) + 1) if fits(k, False))
+        placed.append((x0, x1, level, center))
+        y_text = y_bar - 0.6 - level * level_step
+        label.set_y(y_text)
 
         ax.plot(
             [center, center],
@@ -298,18 +330,6 @@ def pathway_module_heatmap(pathway_df: pd.DataFrame, output_path: str, top_modul
             zorder=5,
         )
 
-        ax.text(
-            center,
-            y_text,
-            cls,
-            ha="center",
-            va="bottom",
-            fontsize=9,
-            color=color,
-            clip_on=False,
-            zorder=6,
-        )
-    
     # ---- vertical side heatmap: cluster size / MAG number ----
     size_im = None
     if representatives_only and len(cluster_sizes) == n_rows:
@@ -341,12 +361,14 @@ def pathway_module_heatmap(pathway_df: pd.DataFrame, output_path: str, top_modul
             spine.set_edgecolor("#8c8c8c")
             spine.set_linewidth(0.8)
 
+        # Below the column, like the module labels, so it never meets the class labels
         size_ax.text(
             0.5,
-            1.02,
-            "MAG\ncount",
+            -0.005,
+            "MAG count",
             ha="center",
-            va="bottom",
+            va="top",
+            rotation=90,
             fontsize=8,
             transform=size_ax.transAxes,
         )
@@ -363,13 +385,17 @@ def pathway_module_heatmap(pathway_df: pd.DataFrame, output_path: str, top_modul
 
     # ---- Colorbars ----
     pos = ax.get_position()
-    cax = fig.add_axes([pos.x0 - 0.06, pos.y0 - 0.23, 0.015, 0.14])
+    # Both colour bars to the right of the heatmap (and of the MAG count column):
+    # completeness at the top, MAG number below it.
+    bar_x = pos.x1 + (0.06 if size_im is not None else 0.02)
+    bar_h = min(0.25, pos.height * 0.4)
+    cax = fig.add_axes([bar_x, pos.y1 - bar_h, 0.015, bar_h])
     cb = fig.colorbar(im, cax=cax, orientation="vertical")
     cb.ax.tick_params(labelsize=7)
     cb.set_label("Pathway completeness (%)", fontsize=8, labelpad=2)
 
     if size_im is not None:
-        cax_size = fig.add_axes([pos.x1 + 0.04, pos.y0, 0.015, 0.14])
+        cax_size = fig.add_axes([bar_x, pos.y1 - 2 * bar_h - 0.08, 0.015, bar_h])
         cb_size = fig.colorbar(size_im, cax=cax_size, orientation="vertical")
         cb_size.ax.tick_params(labelsize=7)
         cb_size.set_label("MAG number", fontsize=8, labelpad=2)
