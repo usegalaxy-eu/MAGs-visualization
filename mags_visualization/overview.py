@@ -385,12 +385,18 @@ class _Abundance:
             return 0.0
         return 0.3 + 0.9 * o.fs_small * PT_CM + text_w_cm(names, o.fs_small, bold=True)
 
+    def _bars_w(self):
+        """Width (cm) of the MAGs-per-taxon column: bars plus room for the largest count."""
+        o = self.opt
+        self._count_w = text_w_cm([f" {self.mags_per_taxon.max()}"], o.fs_small * 0.9)
+        return max(1.4, 0.9 + self._count_w)
+
     def size_cm(self):
         o = self.opt
         cell = o.text_h_cm(o.fs_small) * 0.92
         n_s, n_t = self.heat.shape[1], self.heat.shape[0]
         label_w = text_w_cm(self.heat.index, o.fs_small)
-        width = label_w + n_s * cell + 0.2 + 1.4 + self._legend_w()
+        width = label_w + n_s * cell + 0.2 + self._bars_w() + self._legend_w()
         height = 1.1 + len(self.meta_rows) * cell * 0.85 + n_t * cell
         return width, height
 
@@ -400,13 +406,17 @@ class _Abundance:
         n_m = len(self.meta_rows)
         cell = o.text_h_cm(o.fs_small) * 0.92
         leg_w = self._legend_w()  # empty third column reserves the space of the metadata legend
+        bars_w = self._bars_w()
+        # columns in cm: the legend and the bar column keep their full width, the heatmap takes the rest
+        heat_w = max(_spec_width_cm(fig, spec) - bars_w - leg_w - 0.25, n_s * 0.15)
         g = spec.subgridspec(3, 3, height_ratios=[1.1 / cell, max(n_m, 0.001) * 0.85, n_t],
-                             width_ratios=[n_s * cell, 1.4, max(leg_w, 0.001)], hspace=0.05, wspace=0.03)
+                             width_ratios=[heat_w, bars_w, max(leg_w, 0.001)], hspace=0.05, wspace=0.03)
         ax_top = fig.add_subplot(g[0, 0])
         ax_meta = fig.add_subplot(g[1, 0], sharex=ax_top)
         ax_h = fig.add_subplot(g[2, 0], sharex=ax_top)
         ax_r = fig.add_subplot(g[2, 1], sharey=ax_h)
-        self._cbar_slot = g[1, 1] if n_m else g[0, 1]
+        # colour bar in the free top-right corner (above the legend), clear of the bars and metadata
+        self._cbar_slot = g[0, 2] if leg_w > 0 else g[0, 1]
         self.axes = [ax_top, ax_meta, ax_h, ax_r]
 
         cmap = LinearSegmentedColormap.from_list("abund", ["#FFFFFF", "#FCBBA1", "#EF3B2C", "#67000D"])
@@ -484,7 +494,8 @@ class _Abundance:
                   color=[self.colors.get(t, OTHER_COLOR) for t in self.heat.index])
         for y, v in zip(np.arange(n_t) + 0.5, self.mags_per_taxon.values):
             ax_r.text(v, y, f" {v}", va="center", fontsize=o.fs_small * 0.9)
-        ax_r.set_xlim(0, self.mags_per_taxon.max() * 1.35)
+        bar_frac = max(0.3, (bars_w - self._count_w - 0.15) / bars_w)  # leave room for the count labels
+        ax_r.set_xlim(0, self.mags_per_taxon.max() / bar_frac)
         ax_r.set_xlabel("MAGs", labelpad=2)
         ax_r.xaxis.set_major_locator(plt.MaxNLocator(2, integer=True))
         ax_r.tick_params(axis="y", left=False, labelleft=False)
@@ -498,7 +509,8 @@ class _Abundance:
         o = self.opt
         slot = self._cbar_slot.get_position(fig)
         h = o.text_h_cm() * 0.3 * CM / fig.get_figheight()
-        cax = fig.add_axes([slot.x0 + slot.width * 0.08, slot.y0 + slot.height * 0.35, slot.width * 0.9, h])
+        w = min(slot.width * 0.9, 3.0 * CM / fig.get_figwidth())
+        cax = fig.add_axes([slot.x0 + slot.width * 0.05, slot.y0 + slot.height * 0.3, w, h])
         cmap, norm = self._cbar
         cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal",
                           ticks=[0, 10, 100])
